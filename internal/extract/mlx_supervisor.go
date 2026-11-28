@@ -42,6 +42,7 @@ type HybridMLXSupervisor struct {
 	spawnedCmd   *exec.Cmd
 	spawnedURL   string
 	idleTimer    *time.Timer
+	inFlight     int
 }
 
 func NewHybridMLXSupervisor(cfg model.SLMConfig) *HybridMLXSupervisor {
@@ -192,6 +193,10 @@ func (s *HybridMLXSupervisor) resolveActiveEndpoint(ctx context.Context) (string
 func (s *HybridMLXSupervisor) resetIdleTimerLocked() {
 	if s.idleTimer != nil {
 		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
+	if s.inFlight > 0 || s.spawnedCmd == nil {
+		return
 	}
 	s.idleTimer = time.AfterFunc(s.cfg.IdleTTL, func() {
 		s.reapSpawnedWorker()
@@ -201,6 +206,9 @@ func (s *HybridMLXSupervisor) resetIdleTimerLocked() {
 func (s *HybridMLXSupervisor) reapSpawnedWorker() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.inFlight > 0 {
+		return // Never reap while an inference call is actively running!
+	}
 	if s.idleTimer != nil {
 		s.idleTimer.Stop()
 		s.idleTimer = nil
@@ -221,15 +229,24 @@ func (s *HybridMLXSupervisor) reapSpawnedWorker() {
 }
 
 func (s *HybridMLXSupervisor) chatCompletion(ctx context.Context, prompt string, maxTokens int) (string, error) {
+	s.mu.Lock()
+	s.inFlight++
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.inFlight--
+		s.resetIdleTimerLocked()
+		s.mu.Unlock()
+	}()
+
 	baseURL, err := s.resolveActiveEndpoint(ctx)
 	if err != nil {
 		return "", err
 	}
-	s.mu.Lock()
-	if s.spawnedCmd != nil {
-		s.resetIdleTimerLocked()
-	}
-	s.mu.Unlock()
 
 	payload := map[string]any{
 		"model":       s.cfg.ModelID,
