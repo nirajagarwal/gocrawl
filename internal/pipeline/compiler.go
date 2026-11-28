@@ -329,8 +329,9 @@ func BuildFitMarkdown(sections []model.Section, query string) string {
 	const k1 = 1.5
 	const bParam = 0.75
 
-	var kept []model.Section
-	for i, sec := range sections {
+	scores := make([]float64, len(sections))
+	maxScore := 0.0
+	for i := range sections {
 		tf := make(map[string]int)
 		for _, t := range docTokens[i] {
 			tf[t]++
@@ -346,7 +347,19 @@ func BuildFitMarkdown(sections []model.Section, query string) string {
 			idf := math.Log(1.0 + (nDocs-docFreq+0.5)/(docFreq+0.5))
 			score += idf * (f * (k1 + 1.0)) / (f + k1*(1.0-bParam+bParam*(dl/math.Max(avgDL, 1.0))))
 		}
-		if score > 0 {
+		scores[i] = score
+		if score > maxScore {
+			maxScore = score
+		}
+	}
+
+	if maxScore <= 0 {
+		return ""
+	}
+	cutoff := maxScore * 0.35
+	var kept []model.Section
+	for i, sec := range sections {
+		if scores[i] >= cutoff {
 			kept = append(kept, sec)
 		}
 	}
