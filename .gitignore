@@ -1,5 +1,5 @@
-bin/
-gocrawl
+/bin/
+/gocrawl
 *.db
 *.db-wal
 *.db-shm
