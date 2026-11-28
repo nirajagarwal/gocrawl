@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,8 +19,6 @@ import (
 
 	"github.com/nirajagarwal/gocrawl/internal/model"
 )
-
-var jsonObjRe = regexp.MustCompile(`(?s)\{.*\}`)
 
 // SLMProvider abstracts local OpenAI-compatible chat inference for CSS selector synthesis & fallback JSON extraction.
 type SLMProvider interface {
@@ -288,19 +285,65 @@ func (s *HybridMLXSupervisor) chatCompletion(ctx context.Context, prompt string,
 	return parsed.Choices[0].Message.Content, nil
 }
 
+func extractFirstJSONObject(s string) string {
+	if idx := strings.Index(s, "```json"); idx != -1 {
+		s = s[idx+7:]
+		if end := strings.Index(s, "```"); end != -1 {
+			s = s[:end]
+		}
+	} else if idx := strings.Index(s, "```"); idx != -1 {
+		s = s[idx+3:]
+		if end := strings.Index(s, "```"); end != -1 {
+			s = s[:end]
+		}
+	}
+	start := strings.IndexByte(s, '{')
+	if start == -1 {
+		return ""
+	}
+	depth := 0
+	inStr := false
+	esc := false
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if esc {
+				esc = false
+			} else if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return s[start : i+1]
+			}
+		}
+	}
+	return ""
+}
+
 func (s *HybridMLXSupervisor) SynthesizeSelectors(ctx context.Context, cleanMainHTML string, schema json.RawMessage) (map[string]string, error) {
-	if len(cleanMainHTML) > 12000 {
-		cleanMainHTML = cleanMainHTML[:12000]
+	if len(cleanMainHTML) > 8000 {
+		cleanMainHTML = cleanMainHTML[:8000]
 	}
 	prompt := fmt.Sprintf(
-		"Given the target JSON Schema and HTML snippet below, return ONLY a valid JSON object mapping each top-level property name in the schema to a concise CSS selector that selects its element in the HTML.\n\nJSON Schema:\n%s\n\nHTML:\n%s\n\nJSON mapping property -> CSS selector:",
+		"Given the target JSON Schema and HTML snippet below, return ONLY a raw JSON object mapping each top-level property name in the schema to a standard CSS3 selector (use tag, .class, #id, [attr], or :nth-child; do NOT use XPath or :contains) that uniquely selects its element in the HTML. Output raw JSON only, with no explanation.\n\nJSON Schema:\n%s\n\nHTML:\n%s\n\nJSON:",
 		string(schema), cleanMainHTML,
 	)
-	raw, err := s.chatCompletion(ctx, prompt, 240)
+	raw, err := s.chatCompletion(ctx, prompt, 200)
 	if err != nil {
 		return nil, err
 	}
-	m := jsonObjRe.FindString(raw)
+	m := extractFirstJSONObject(raw)
 	if m == "" {
 		return nil, errors.New("no JSON object found in SLM selector response")
 	}
@@ -312,18 +355,18 @@ func (s *HybridMLXSupervisor) SynthesizeSelectors(ctx context.Context, cleanMain
 }
 
 func (s *HybridMLXSupervisor) ExtractDirect(ctx context.Context, markdown string, schema json.RawMessage) (json.RawMessage, error) {
-	if len(markdown) > 12000 {
-		markdown = markdown[:12000]
+	if len(markdown) > 10000 {
+		markdown = markdown[:10000]
 	}
 	prompt := fmt.Sprintf(
-		"Extract structured data matching the JSON Schema below from the Markdown document. Return ONLY a valid JSON object.\n\nJSON Schema:\n%s\n\nDocument:\n%s\n\nJSON:",
+		"Extract structured data matching the JSON Schema below from the Markdown document. Return ONLY a raw JSON object.\n\nJSON Schema:\n%s\n\nDocument:\n%s\n\nJSON:",
 		string(schema), markdown,
 	)
-	raw, err := s.chatCompletion(ctx, prompt, 320)
+	raw, err := s.chatCompletion(ctx, prompt, 280)
 	if err != nil {
 		return nil, err
 	}
-	m := jsonObjRe.FindString(raw)
+	m := extractFirstJSONObject(raw)
 	if m == "" || !json.Valid([]byte(m)) {
 		return nil, errors.New("no valid JSON object returned by direct SLM extraction")
 	}
